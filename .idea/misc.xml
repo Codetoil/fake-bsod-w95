@@ -3,7 +3,7 @@
   <component name="CMakePythonSetting">
     <option name="pythonIntegrationState" value="YES" />
   </component>
-  <component name="CMakeWorkspace" PROJECT_DIR="$PROJECT_DIR$/directx-test">
+  <component name="CMakeWorkspace" PROJECT_DIR="$PROJECT_DIR$/fake-bsod">
     <contentRoot DIR="$PROJECT_DIR$" />
   </component>
   <component name="KubernetesApiProvider"><![CDATA[{}]]></component>

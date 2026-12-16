@@ -1,0 +1,7 @@
+/T:Windows
+An exception 0E has occurred at 0028:00001234 in VXD SAMPLE(01) +
+00000000. The current application has not been terminated.
+
+*  Press any key to return to the program.
+*  Press CTRL+ALT+DEL to open the Close Program dialogue.
+/P:Press any key to continue
