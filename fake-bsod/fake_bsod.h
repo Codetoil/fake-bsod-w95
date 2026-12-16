@@ -5,8 +5,8 @@
  * Windows 9x-style "fatal exception" screen, for full-screen programs that want to fake a crash.
  * Draws onto the primary surface through DirectDraw, waits for a key, and returns.
  *
- * Works on 8 bpp (temporarily takes palette entries 0..2, restored on return) and 16/24/32 bpp
- * surfaces. The text is rendered with GDI's OEM fixed font into a 1-bpp DIB and copied in, so
+ * Works on 8 bpp (loads Windows' 20 static colours into entries 0-9 and 246-255, using 4, 247
+ * and 255 for its own blue, grey and white; restored on return) and 16/24/32 bpp surfaces. The text is rendered with GDI's OEM fixed font into a 1-bpp DIB and copied in, so
  * nothing depends on GDI's palette matching on a DirectDraw DC.
  */
 
@@ -25,9 +25,10 @@ typedef struct {
 } FakeBsodText;
 
 /*
- * If the text tells the user Ctrl+Alt+Del opens the Close Program dialogue. In exclusive
- * full-screen mode DirectDraw disables Ctrl+Alt+Del unless the backend passes DDSCL_ALLOWREBOOT
- * to SetCooperativeLevel (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN | DDSCL_ALLOWREBOOT).
+ * If the text tells the user Ctrl+Alt+Del opens the Close Program dialogue, the host program must
+ * allow it: in exclusive full-screen mode DirectDraw disables Ctrl+Alt+Del unless
+ * SetCooperativeLevel gets DDSCL_ALLOWREBOOT (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN |
+ * DDSCL_ALLOWREBOOT).
  */
 
 /*
