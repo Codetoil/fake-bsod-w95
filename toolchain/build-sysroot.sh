@@ -95,6 +95,9 @@ mkdir -p "$BUILD/p5math" && cd "$BUILD/p5math"
 echo "== +   fegetenv, fegetexceptflag with SSE test -> libmingwex.a"
 mkdir -p "$BUILD/fenv" && cd "$BUILD/fenv"
 for f in fegetenv fegetexceptflag; do
+    # Only v13/v14 need this: older releases test for SSE inline, newer ones are fixed upstream.
+    c="$SRC/mingw-w64-crt/misc/$f.c"
+    grep -q '__mingw_setfp_sse(' "$c" && ! grep -q '__mingw_has_sse' "$c" || continue
     sed -e 's/unsigned int x87, sse;/unsigned int x87, sse = 0;/' \
         -e 's/^\( *\)\(__mingw_setfp_sse(.*);\)/\1if (__mingw_has_sse())\n\1    \2/' \
         "$SRC/mingw-w64-crt/misc/$f.c" > "$f.c"
@@ -104,6 +107,22 @@ for f in fegetenv fegetexceptflag; do
         -I"$SRC/mingw-w64-crt/include" -c "$f.c" -o "lib32_libmingwex_a-$f.o"
     "$TARGET-ar" rs "$PREFIX/lib/libmingwex.a" "lib32_libmingwex_a-$f.o"
 done
+
+# On i386, setjmp.h's setjmp() calls _setjmp3(buf, 0). CRTDLL exports only the older _setjmp(buf),
+# which is ABI compatible with that call (the caller pops the extra argument; _setjmp's jmp_buf is
+# smaller). mingw-w64 v14 aliases _setjmp3 to _setjmp in libcrtdll.a; older releases do not, so
+# any program using setjmp fails to link. Add the same alias as a tail jump to CRTDLL's _setjmp.
+# libmsvcrt.a is a copy of libcrtdll.a (--with-default-msvcrt=crtdll), and is the one GCC links.
+if ! "$TARGET-nm" "$PREFIX/lib/libcrtdll.a" 2>/dev/null | grep -q ' T __setjmp3$'; then
+    echo "== +   _setjmp3 -> CRTDLL _setjmp alias -> libcrtdll.a, libmsvcrt.a"
+    mkdir -p "$BUILD/setjmp3" && cd "$BUILD/setjmp3"
+    printf '%s\n' '.text' '.globl __setjmp3' '.def __setjmp3; .scl 2; .type 32; .endef' \
+        '__setjmp3:' '    jmp *__imp___setjmp' > setjmp3.s
+    "$TARGET-gcc" $P5 -c setjmp3.s -o crtdll_setjmp3.o
+    for a in libcrtdll.a libmsvcrt.a; do
+        "$TARGET-ar" rs "$PREFIX/lib/$a" crtdll_setjmp3.o
+    done
+fi
 
 # GCC's own target libraries. The distro builds them for i686, so build them again from the GCC
 # source with --with-arch=pentium. This needs the compiler proper (all-gcc) first; it is only
@@ -120,19 +139,24 @@ ln -sfn "$PREFIX" "$ROOT/$TARGET"
     --with-arch=pentium --with-tune=pentium \
     --enable-languages=c \
     --enable-threads=win32 --disable-sjlj-exceptions --with-dwarf2 \
-    --disable-multilib --enable-shared --disable-bootstrap --disable-nls --disable-libgomp \
+    --disable-multilib --enable-shared=libgcc --disable-bootstrap --disable-nls --disable-libgomp \
     --with-as="$(command -v $TARGET-as)" --with-ld="$(command -v $TARGET-ld)" > configure.log
 make -j"$JOBS" all-gcc > make-gcc.log 2>&1
 make -j"$JOBS" all-target-libgcc all-target-libatomic all-target-libssp all-target-libquadmath > make-libs.log 2>&1
 T="$BUILD/gcc/$TARGET"
-# --enable-shared so that libgcc is split like the distro's (libgcc.a, libgcc_eh.a, libgcc_s);
-# otherwise the host compiler's i686 libgcc_eh.a would still be the one linked.
+# --enable-shared=libgcc so that libgcc is split like the distro's (libgcc.a, libgcc_eh.a, libgcc_s);
+# otherwise the host compiler's i686 libgcc_eh.a would still be the one linked. Only libgcc: the
+# others are used as static archives, and libssp's DLL does not link against older mingw-w64
+# releases (its ssp.o needs open/write/close, which their CRTDLL libmoldname.a lacks).
 for f in "$T"/libgcc/{libgcc.a,libgcc_eh.a,libgcov.a,crtbegin.o,crtend.o,crtfastmath.o} \
          "$T"/libgcc/shlib/{libgcc_s.a,libgcc_s_dw2-1.dll} \
          "$T"/libatomic/.libs/libatomic.a "$T"/libquadmath/.libs/libquadmath.a \
          "$T"/libssp/.libs/libssp.a "$T"/libssp/.libs/libssp_nonshared.a; do
     cp "$f" "$PREFIX/lib/"
 done
+# libquadmath's headers, from the same GCC source. A distribution GCC ships its own in GCC's
+# include directory, which is searched first; a GCC built without libquadmath has none.
+cp "$GCC_SRC"/libquadmath/{quadmath.h,quadmath_weak.h} "$PREFIX/include/"
 
 # libssp's ssp.o imports CryptoAPI functions that Windows 95 does not export (see win95ssp.c).
 echo "== +   win95ssp -> libssp.a"
@@ -158,26 +182,46 @@ echo "== 3/3 verify: instructions a P5 Pentium (P54C) lacks, in installed runtim
 P6='[ \t](cmov|fcmov|fcomi|fucomi|sysenter|rdpmc|nopw|nopl|emms|ldmxcsr|stmxcsr|fxsave|fxrstor)|%[xy]?mm[0-9]'
 # Members that may contain them, because a program cannot reach them on a P5 by accident:
 #   *hf*, *bf*, *hc3   _Float16 / __bf16 helpers; GCC builds them with SSE2 and rejects the types without it
+#   _hf_to_[sdt]d, _[sdt]d_to_hf   _Float16 <-> decimal float conversions, likewise SSE2 (config/i386/t-softfp)
 #   mingw_setfp        its SSE half is called only after __mingw_has_sse()
 #   crtfastmath        tests CPUID before touching MXCSR (linked only with -ffast-math)
-ALLOWED='(hf|bf)[a-z0-9]*\.o$|_(mul|div)hc3\.o$|mingw_setfp\.o$|^crtfastmath\.o$'
+# Also accepted, and listed as such: members whose only flagged instructions are stmxcsr/ldmxcsr
+# (the SSE control register) and that call or define an SSE test, ___mingw_has_sse (mingw-w64's
+# fe* functions up to 12.0) or ___cpu_model (GCC's __builtin_cpu_supports, e.g. the rounding-mode
+# code in libgcc's decimal-float bid*_div). Any other flagged instruction still fails.
+ALLOWED='(hf|bf)[a-z0-9]*\.o$|_(mul|div)hc3\.o$|_(hf_to_[sdt]d|[sdt]d_to_hf)\.o$|mingw_setfp\.o$|^crtfastmath\.o$'
 bad=0
 for f in "$PREFIX"/lib/{crt2.o,dllcrt2.o,crtbegin.o,crtend.o,crtfastmath.o} \
          "$PREFIX"/lib/{libcrtdll.a,libmsvcrt.a,libmingwex.a,libmingw32.a,libmoldname.a,libwinpthread.a} \
          "$PREFIX"/lib/{libgcc.a,libgcc_eh.a,libgcc_s.a,libgcov.a,libatomic.a,libquadmath.a,libssp.a,libssp_nonshared.a}; do
     [ -f "$f" ] || continue
-    found=$("$TARGET-objdump" -d --no-show-raw-insn "$f" 2>/dev/null \
-        | awk -v re="$P6" '/file format/ {m=$0; sub(/:[ \t]+file format.*/,"",m); sub(/.*\//,"",m); next} $0 ~ re {print m}' | sort -u)
+    # member <TAB> mxcsr|other, for every flagged instruction
+    hits=$("$TARGET-objdump" -d --no-show-raw-insn "$f" 2>/dev/null \
+        | awk -v re="$P6" '/file format/ {m=$0; sub(/:[ \t]+file format.*/,"",m); sub(/.*\//,"",m); next}
+              $0 ~ re {print m "\t" ($0 ~ /[ \t](st|ld)mxcsr[ \t]/ && $0 !~ /%[xy]?mm[0-9]/ ? "mxcsr" : "other")}' | sort -u)
+    found=$(cut -f1 <<<"$hits" | sort -u)
     left=$(grep -vE "$ALLOWED" <<<"$found" || true)
-    n=$(grep -c . <<<"$left" || true)
+    # members that call or define an SSE test
+    tested=$("$TARGET-nm" "$f" 2>/dev/null | awk '/:$/ {m=$1; sub(/:$/,"",m); sub(/.*\//,"",m); next}
+              $NF == "___mingw_has_sse" || $NF == "___cpu_model" {print m}' | sort -u)
+    guarded= unguarded=
+    for m in $left; do
+        if ! grep -qx "$m"$'\t'other <<<"$hits" && grep -qxF "$m" <<<"$tested"; then
+            guarded+="$m "
+        else
+            unguarded+="$m"$'\n'
+        fi
+    done
+    n=$(grep -c . <<<"$unguarded" || true)
     printf '   %-20s %s\n' "$(basename "$f")" "$n"
-    [ "$n" = 0 ] || { bad=1; head -20 <<<"$left" | sed 's/^/      /'; }
+    [ -z "$guarded" ] || printf '      (MXCSR access after an SSE test: %s)\n' "${guarded% }"
+    [ "$n" = 0 ] || { bad=1; head -20 <<<"$unguarded" | sed '/^$/d; s/^/      /'; }
 done
 # The shared libgcc is a single image: judge it by function. Same exemption for the SSE2-only
 # _Float16 / __bf16 helpers.
 left=$("$TARGET-objdump" -d --no-show-raw-insn "$PREFIX/lib/libgcc_s_dw2-1.dll" \
     | awk -v re="$P6" '/^[0-9a-f]+ <.*>:$/ {fn=$2; gsub(/[<>:]/,"",fn); next} $0 ~ re {print fn}' | sort -u \
-    | grep -vE '^___[a-z]*(hf|bf)[a-z0-9]*$|^___(mul|div)hc3$' || true)
+    | grep -vE '^___[a-z]*(hf|bf)[a-z0-9]*$|^___(mul|div)hc3$|^___bid_(extendhf[sdt]d|trunc[sdt]dhf)$' || true)
 n=$(grep -c . <<<"$left" || true)
 printf '   %-20s %s\n' libgcc_s_dw2-1.dll "$n"
 [ "$n" = 0 ] || { bad=1; head -20 <<<"$left" | sed 's/^/      /'; }

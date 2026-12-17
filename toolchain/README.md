@@ -75,6 +75,8 @@ Do this once per machine, and again after the distro's mingw-w64 GCC is upgraded
    - Builds GCC's compiler proper (not installed), then `libgcc`, `libgcc_eh`, `libgcc_s`,
      `libatomic`, `libssp` and `libquadmath` for the Pentium, and installs them into the
      sysroot, where the toolchain's `-B<sysroot>/lib/` makes GCC use them instead of its own.
+     It also installs `quadmath.h` and `quadmath_weak.h` from the same GCC source, for a GCC
+     that comes without them (a distribution GCC's own copies are searched first).
    - Replaces `ssp.o` in `libssp.a` with `toolchain/win95ssp.c`: GCC's version imports CryptoAPI
      functions the original Windows 95 does not export, so `-fstack-protector` programs would
      not load.
@@ -137,9 +139,14 @@ Each project runs it on the unstripped image. It fails the build if the image:
 
 ## What it does not cover
 
-- **Half-precision types.** libgcc's `_Float16`, `__bf16` and `_Complex _Float16` helpers are
-  built with SSE2 by GCC's own build rules. GCC rejects those types when SSE2 is not enabled,
+- **Half-precision types.** libgcc's `_Float16`, `__bf16` and `_Complex _Float16` helpers, and
+  its `_Float16` <-> `_Decimal32/64/128` conversions, are built with SSE2 by GCC's own build rules. GCC rejects those types when SSE2 is not enabled,
   so a P5 build cannot reach them.
+- **Guarded SSE control access.** The check accepts library members whose only P6-and-later
+  instructions are `stmxcsr`/`ldmxcsr` when they call or define an SSE test (`__mingw_has_sse`,
+  or GCC's `__builtin_cpu_supports` via `__cpu_model`): mingw-w64's `fe*` functions up to 12.0
+  and libgcc's decimal-float division. It lists them, but cannot prove that every such
+  instruction sits behind the test.
 - **libgomp (OpenMP)** is not rebuilt; `-fopenmp` would link the distro's i686 copy, and
   `cmake/check-p5.cmake` fails such a build.
 - **C++.** Statically linked libstdc++ doesn't link against CRTDLL with or without the
