@@ -1,6 +1,6 @@
 cmake-build*/
 # Per-host build outputs: each machine builds its own (see toolchain/README.md).
-/toolchain/sysroot/
+/toolchain/sysroot
 # Per-user IDE state
 /fake-bsod/.idea/workspace.xml
 /fake-bsod/.idea/shelf/
